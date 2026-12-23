@@ -5,7 +5,7 @@ Minecraft 1.21.1 NeoForge modpack a baráti körünknek.
 ## Telepítés és frissítés
 
 1. Legyen fent a hivatalos Minecraft Launcher, és indítsd el egyszer bejelentkezve.
-2. Töltsd le a [Wayfarer.bat](https://raw.githubusercontent.com/KritDaMage/wayfarer/main/Wayfarer.bat) fájlt (jobb gomb, „Hivatkozás mentése másként”).
+2. Töltsd le a [Wayfarer.bat](https://raw.githubusercontent.com/KritDaMage/wayfarer-modpack/main/Wayfarer.bat) fájlt (jobb gomb, „Hivatkozás mentése másként”).
 3. Zárd be a launchert, és indítsd el a fájlt. Ha a Windows figyelmeztet: „További információ”, majd „Futtatás mindenképpen”.
 4. A launcherben válaszd a „Wayfarer” profilt, aztán Play.
 

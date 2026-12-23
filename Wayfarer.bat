@@ -2,7 +2,7 @@
 rem Wayfarer installer / updater. This file never changes: the real updater is downloaded on every start.
 setlocal
 title Wayfarer
-if not defined WAYFARER_URL set "WAYFARER_URL=https://raw.githubusercontent.com/KritDaMage/wayfarer/main"
+if not defined WAYFARER_URL set "WAYFARER_URL=https://raw.githubusercontent.com/KritDaMage/wayfarer-modpack/main"
 if not defined WAYFARER_DIR set "WAYFARER_DIR=%APPDATA%\.wayfarer"
 if not exist "%WAYFARER_DIR%\updater" mkdir "%WAYFARER_DIR%\updater"
 pushd "%WAYFARER_DIR%\updater" || goto :nofolder
