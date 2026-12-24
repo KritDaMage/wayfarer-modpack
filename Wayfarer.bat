@@ -3,7 +3,7 @@ rem Wayfarer installer / updater. This file never changes: the real updater is d
 setlocal
 title Wayfarer
 if not defined WAYFARER_URL set "WAYFARER_URL=https://raw.githubusercontent.com/KritDaMage/wayfarer-modpack/main"
-if not defined WAYFARER_DIR set "WAYFARER_DIR=%APPDATA%\.wayfarer"
+if not defined WAYFARER_DIR set "WAYFARER_DIR=%APPDATA%\.minecraft\wayfarer"
 if not exist "%WAYFARER_DIR%\updater" mkdir "%WAYFARER_DIR%\updater"
 pushd "%WAYFARER_DIR%\updater" || goto :nofolder
 where curl.exe >nul 2>nul || goto :nocurl

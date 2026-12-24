@@ -11,8 +11,15 @@
 #   first   written once, afterwards it belongs to the player
 #   options.txt: first install; later the key bindings the player did not change, and resource packs that the
 #                release switched on or off since the last update (what the player switched off stays off)
+#   servers.dat: our server is added once and follows a changed address; everything else in the list is the player's
 #
-# Test switches (environment): WAYFARER_URL, WAYFARER_DIR, WAYFARER_LAUNCHER_DIR, WAYFARER_NO_LAUNCH, WAYFARER_JAVA=download
+# Server mode (WayfarerServer.bat, WAYFARER_SIDE=server): the same with server.json and without launcher, options.txt and
+# servers.dat; afterwards it starts the server in this window. When the server stops, exit code 3 tells the .bat to
+# update and start again. If an update fails before anything was changed, the installed version starts.
+# World, server.properties, ops, whitelist and mods added by hand are never touched.
+#
+# Test switches (environment): WAYFARER_URL, WAYFARER_DIR, WAYFARER_LAUNCHER_DIR, WAYFARER_NO_LAUNCH, WAYFARER_JAVA=download,
+# WAYFARER_EULA=yes, WAYFARER_RESTART_SECONDS
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -23,15 +30,18 @@ $Base = $env:WAYFARER_URL.TrimEnd('/')
 $Game = [IO.Path]::GetFullPath($env:WAYFARER_DIR)
 $DefaultLauncher = Join-Path $env:APPDATA '.minecraft'
 $Launcher = if ($env:WAYFARER_LAUNCHER_DIR) { [IO.Path]::GetFullPath($env:WAYFARER_LAUNCHER_DIR) } else { $DefaultLauncher }
+$Server = $env:WAYFARER_SIDE -eq 'server'
 $Work = Join-Path $Game 'updater'
 $Stage = Join-Path $Work 'staging'
 $StateFile = Join-Path $Work 'state.json'
 $OptionsBase = Join-Path $Work 'options.base.txt'
 $LogFile = Join-Path $Work 'update.log'
+$Installed = Join-Path $Work 'installed.json' # server: copy of server.json, exists only while the installation is complete
 $Utf8 = New-Object Text.UTF8Encoding $false
 $Interactive = -not [Console]::IsOutputRedirected
 $script:Applying = $false
 $script:OldVersion = $null
+$script:Running = $false
 
 function Write-Log($text) { [IO.File]::AppendAllText($LogFile, "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $text`r`n", $Utf8) }
 function Say($text, $color = 'Gray') { Write-Host $text -ForegroundColor $color; Write-Log $text }
@@ -127,11 +137,11 @@ function Show-Progress($title, $total, $totalBytes) {
 
 # state.files: path -> sha (last released version), size + time (the file as it was left on disk), mode, id, name
 function Read-State {
-    $s = @{ version = $null; files = @{} }
+    $s = @{ version = $null; server = $null; files = @{} }
     if (-not [IO.File]::Exists($StateFile)) { return $s }
     try { $j = [IO.File]::ReadAllText($StateFile, $Utf8) | ConvertFrom-Json }
     catch { Write-Log "unreadable state.json, comparing everything again"; return $s }
-    $s.version = $j.version
+    $s.version = $j.version; $s.server = $j.server
     foreach ($line in $j.files) {
         $p = $line.Split([char[]]'|', 7)
         $s.files[$p[6]] = @{ sha = $p[0]; size = [long]$p[1]; time = [long]$p[2]; mode = $p[3]; id = $p[4]; name = $p[5] }
@@ -146,7 +156,7 @@ function Save-State($release, $wanted) {
         $size = 0; $time = 0; if ($i.Exists) { $size = $i.Length; $time = $i.LastWriteTimeUtc.Ticks }
         $lines.Add("$($f.sha)|$size|$time|$($f.mode)|$($f.id)|$($f.name)|$path")
     }
-    Write-Safe $StateFile (@{ version = $release.version; neoforge = $release.neoforge; files = $lines } | ConvertTo-Json -Depth 4)
+    Write-Safe $StateFile (@{ version = $release.version; neoforge = $release.neoforge; server = $release.server.address; files = $lines } | ConvertTo-Json -Depth 4)
 }
 
 # --- plan ----------------------------------------------------------------------------------------------------
@@ -356,6 +366,35 @@ function Get-OptionsPlan($release) {
     return $plan
 }
 
+# servers.dat is uncompressed NBT. Only our own bytes are inserted or replaced (Latin-1 keeps every byte), so the
+# player's entries, icons and order stay. Returns the new content, or $null when nothing changes. An entry the
+# player deleted does not come back until the address changes.
+function Get-ServersPlan($release, $state) {
+    $server = $release.server
+    if (-not $server -or $state.server -eq $server.address) { return $null }
+    $latin = [Text.Encoding]::GetEncoding(28591); $ordinal = [StringComparison]::Ordinal
+    $string = { param($text) $b = $Utf8.GetBytes($text); "$([char]($b.Length -shr 8))$([char]($b.Length -band 255))" + $latin.GetString($b) }
+    $tag = { param($name, $value) "$([char]8)" + (& $string $name) + (& $string $value) }
+    $ours = (& $tag 'name' $server.name) + (& $tag 'ip' $server.address) + [char]0
+    $list = "$([char]9)" + (& $string 'servers')
+    $fresh = "$([char]10)$([char]0)$([char]0)$list$([char]10)$([char]0)$([char]0)$([char]0)$([char]1)$ours$([char]0)"
+    $path = Join-Path $Game 'servers.dat'
+    if (-not [IO.File]::Exists($path)) { return , $latin.GetBytes($fresh) }
+    $text = $latin.GetString([IO.File]::ReadAllBytes($path))
+    if ($text.IndexOf((& $tag 'ip' $server.address), $ordinal) -ge 0) { return $null }
+    if ($state.server) {
+        $old = & $tag 'ip' $state.server; $at = $text.IndexOf($old, $ordinal)
+        if ($at -ge 0) { return , $latin.GetBytes($text.Remove($at, $old.Length).Insert($at, (& $tag 'ip' $server.address))) }
+    }
+    $at = $text.IndexOf($list, $ordinal)
+    if ($at -lt 0 -or $text.Length -lt $at + $list.Length + 5) { Write-Log 'servers.dat not understood, left alone'; return $null }
+    $at += $list.Length; $count = 0
+    for ($i = 1; $i -le 4; $i++) { $count = $count * 256 + [int]$text[$at + $i] }
+    $count++
+    $head = "$([char]10)$([char](($count -shr 24) -band 255))$([char](($count -shr 16) -band 255))$([char](($count -shr 8) -band 255))$([char]($count -band 255))"
+    return , $latin.GetBytes($text.Substring(0, $at) + $head + $ours + $text.Substring($at + 5))
+}
+
 function Get-KeyLabel($release, $k) {
     $n = $release.keyNames.PSObject.Properties[$k.Substring(4)]
     if ($n) { return $n.Value } return $k.Substring(4)
@@ -364,7 +403,7 @@ function Get-KeyLabel($release, $k) {
 # --- Java, NeoForge, launcher --------------------------------------------------------------------------------
 
 function Find-Java($release) {
-    $own = Join-Path $Work 'java'
+    $own = Join-Path $Work 'java' # the server itself runs on it: exactly 21, 64-bit
     $list = New-Object Collections.Generic.List[string]
     if ($env:WAYFARER_JAVA -ne 'download') {
         $roots = @((Join-Path $Launcher 'runtime'), (Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.4297127D64EC6_8wekyb3d8bbwe\LocalCache\Local\runtime'),
@@ -379,7 +418,8 @@ function Find-Java($release) {
     foreach ($j in $list) {
         if (-not [IO.File]::Exists($j)) { continue }
         try { $r = Invoke-Process $j '-version' $Work } catch { continue }
-        if ($r.Text -match 'version "(\d+)' -and [int]$Matches[1] -ge 21) { return $j }
+        if ($r.Text -notmatch 'version "(\d+)') { continue }
+        if ($Server) { if ([int]$Matches[1] -eq 21 -and $r.Text -match '64-Bit') { return $j } } elseif ([int]$Matches[1] -ge 21) { return $j }
     }
     Receive-Files @(@{ sha = $release.java.sha256; size = [long]$release.java.size; urls = @($release.java.url); label = 'Java 21' }) '      Java letöltése'
     if ([IO.Directory]::Exists($own)) { [IO.Directory]::Delete($own, $true) }
@@ -390,6 +430,7 @@ function Find-Java($release) {
 
 function Test-NeoForge($release) {
     $v = $release.neoforge
+    if ($Server) { $d = "$Game\libraries\net\neoforged\neoforge\$v"; return [IO.File]::Exists("$d\win_args.txt") -and [IO.File]::Exists("$d\neoforge-$v-server.jar") }
     return [IO.File]::Exists("$Launcher\versions\neoforge-$v\neoforge-$v.json") -and [IO.File]::Exists("$Launcher\libraries\net\neoforged\neoforge\$v\neoforge-$v-client.jar")
 }
 
@@ -407,6 +448,22 @@ function Install-NeoForge($release, $java) {
         if ($r.Code -ne 0 -or -not (Test-NeoForge $release)) { Write-Log $r.Text; Stop-WithMessage 'A NeoForge telepítése nem sikerült.' }
     } finally {
         if ($before) { [IO.File]::WriteAllBytes($profiles, $before) } elseif ([IO.File]::Exists($profiles)) { [IO.File]::Delete($profiles) }
+        foreach ($f in $litter) { if ([IO.File]::Exists($f)) { [IO.File]::Delete($f) } }
+    }
+}
+
+# The installer's own start files are removed again: they would skip the update and use whatever Java is on the PATH.
+function Install-NeoForgeServer($release, $java) {
+    $jar = Join-Path $Game 'wayfarer-neoforge-installer.jar'
+    $memory = Join-Path $Game 'user_jvm_args.txt'
+    $before = $null; if ([IO.File]::Exists($memory)) { $before = [IO.File]::ReadAllBytes($memory) }
+    $litter = @($jar, "$jar.log", (Join-Path $Game 'installer.log'), (Join-Path $Game 'run.bat'), (Join-Path $Game 'run.sh'), $memory | Where-Object { -not [IO.File]::Exists($_) })
+    try {
+        [IO.File]::Copy((Join-Path $Stage $release.installer.sha1), $jar, $true)
+        $r = Invoke-Process $java '-jar wayfarer-neoforge-installer.jar --install-server .' $Game
+        if ($r.Code -ne 0 -or -not (Test-NeoForge $release)) { Write-Log $r.Text; Stop-WithMessage 'A NeoForge telepítése nem sikerült.' }
+    } finally {
+        if ($before) { [IO.File]::WriteAllBytes($memory, $before) }
         foreach ($f in $litter) { if ([IO.File]::Exists($f)) { [IO.File]::Delete($f) } }
     }
 }
@@ -451,7 +508,9 @@ function Wait-LauncherClosed {
 
 function Assert-GameClosed {
     $running = Get-CimInstance Win32_Process -Filter "name='java.exe' or name='javaw.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($Game, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
-    if ($running) { Stop-WithMessage 'Fut a játék. Lépj ki belőle, aztán indítsd el újra ezt a fájlt.' }
+    if (-not $running) { return }
+    $script:Running = $true
+    Stop-WithMessage $(if ($Server) { 'Még fut a szerver. Állítsd le (stop), aztán indítsd el újra ezt a fájlt.' } else { 'Fut a játék. Lépj ki belőle, aztán indítsd el újra ezt a fájlt.' })
 }
 
 function Start-Launcher {
@@ -464,17 +523,75 @@ function Start-Launcher {
     Say 'Most nyisd meg a Minecraft Launchert.'
 }
 
+# --- server --------------------------------------------------------------------------------------------------
+
+function Get-WorldFolder {
+    $name = 'world'; $file = Join-Path $Game 'server.properties'
+    if ([IO.File]::Exists($file)) { foreach ($l in [IO.File]::ReadAllLines($file)) { if ($l -match '^\s*level-name\s*[=:]\s*(.+?)\s*$') { $name = $Matches[1] } } }
+    return Join-Path $Game $name
+}
+
+# Without its own world the server would generate a new one, and without a mod it would drop that mod's blocks and
+# items from the world. So it does not start until everything that is handed over personally is in place.
+function Assert-HandedOver($release) {
+    $missing = New-Object Collections.Generic.List[string]
+    $world = Get-WorldFolder
+    if (-not [IO.File]::Exists((Join-Path $world 'level.dat'))) { $missing.Add(" - a világ mappája ide: $world") }
+    foreach ($jar in $release.manual) { if (-not [IO.File]::Exists((Join-Path $Game "mods\$jar"))) { $missing.Add(" - $jar ide: $Game\mods (ha van ott régebbi változata, azt töröld)") } }
+    if ($missing.Count) { Stop-WithMessage ("A szerver még nem indulhat, ezeket kézzel kell bemásolni:`n" + ($missing -join "`n")) }
+}
+
+function Confirm-Eula {
+    $file = Join-Path $Game 'eula.txt'
+    if ([IO.File]::Exists($file) -and [IO.File]::ReadAllText($file) -match '(?m)^\s*eula\s*=\s*true') { return }
+    Say 'A szerver futtatásához el kell fogadni a Minecraft felhasználási feltételeit: https://aka.ms/MinecraftEULA'
+    $answer = if ($env:WAYFARER_EULA) { $env:WAYFARER_EULA } elseif ($Interactive) { Read-Host 'Elfogadod? (igen / nem)' } else { '' }
+    if ($answer -notmatch '^\s*(i|igen|y|yes)\s*$') { Stop-WithMessage 'A feltételek elfogadása nélkül a szerver nem indulhat.' }
+    [IO.File]::WriteAllText($file, "eula=true`r`n", $Utf8)
+}
+
+# Runs the server in this window until it stops. Returns the exit code for the .bat: 3 = update and start again.
+function Start-WayfarerServer {
+    $release = [IO.File]::ReadAllText($Installed, $Utf8) | ConvertFrom-Json
+    Assert-GameClosed
+    Assert-HandedOver $release
+    Confirm-Eula
+    $java = Find-Java $release
+    Say "Indul a szerver ($($release.version)). Leállítás: írd be, hogy stop, és várd meg, amíg kiírja, hogy leállt." Green
+    # -Dwayfarer.server is only there so that Assert-GameClosed recognises the process
+    $i = New-Object Diagnostics.ProcessStartInfo $java, "@user_jvm_args.txt `"-Dwayfarer.server=$Game`" @libraries/net/neoforged/neoforge/$($release.neoforge)/win_args.txt nogui"
+    $i.WorkingDirectory = $Game; $i.UseShellExecute = $false
+    $from = Get-Date
+    $p = [Diagnostics.Process]::Start($i); $p.WaitForExit()
+    $minutes = ((Get-Date) - $from).TotalMinutes
+    Write-Log ("server stopped: exit code {0} after {1:0.0} minutes" -f $p.ExitCode, $minutes)
+    $log = New-Object IO.FileInfo (Join-Path $Game 'logs\latest.log')
+    $started = $log.Exists -and $log.LastWriteTime -ge $from -and (Select-String -LiteralPath $log.FullName -Pattern ']: Done (' -SimpleMatch -Quiet)
+    Say ''
+    if (-not $started) { Stop-WithMessage "A szerver nem tudott elindulni. A hiba oka itt van: $($log.FullName)" }
+    if ($p.ExitCode -ne 0 -and $minutes -lt 10) { Stop-WithMessage "A szerver nem sokkal az indulás után összeomlott. A hiba oka itt van: $($log.FullName)" }
+    $wait = if ($env:WAYFARER_RESTART_SECONDS) { [int]$env:WAYFARER_RESTART_SECONDS } else { 20 }
+    Say $(if ($p.ExitCode -eq 0) { 'A szerver leállt.' } else { 'A szerver összeomlott.' }) Yellow
+    Say "$wait másodperc múlva frissít és újraindul. Ha nem kell, most zárd be ezt az ablakot." Yellow
+    Start-Sleep -Seconds $wait
+    return 3
+}
+
 # --- main ----------------------------------------------------------------------------------------------------
 
 function Update-Pack {
     $state = Read-State; $script:OldVersion = $state.version; $first = -not $state.version
-    Say $(if ($first) { 'Wayfarer telepítő' } else { 'Wayfarer frissítő' }) White
+    $title = if ($Server) { 'Wayfarer szerver' } else { 'Wayfarer' }
+    Say $(if ($first) { "$title telepítő" } else { "$title frissítő" }) White
     Say ''
-    if ($first -and -not (Get-ProfileFiles)) { Stop-WithMessage 'Nem találom a Minecraft Launchert. Telepítsd, jelentkezz be, indítsd el egyszer, aztán próbáld újra.' }
+    if ($Server -and $first -and $env:OneDrive -and $Game.StartsWith($env:OneDrive.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        Stop-WithMessage 'Ez a mappa a OneDrive-ban van, ott a szerver világa megsérülhet. Tedd ezt a fájlt máshová, például egy D:\Wayfarer mappába.'
+    }
+    if (-not $Server -and $first -and -not (Get-ProfileFiles)) { Stop-WithMessage 'Nem találom a Minecraft Launchert. Telepítsd, jelentkezz be, indítsd el egyszer, aztán próbáld újra.' }
 
-    $r = Invoke-Process 'curl.exe' "-fsSL --connect-timeout 15 --retry 2 -o release.new `"$Base/release.json`"" $Work
+    $r = Invoke-Process 'curl.exe' "-fsSL --connect-timeout 15 --retry 2 -o release.new `"$Base/$(if ($Server) { 'server.json' } else { 'release.json' })`"" $Work
     if ($r.Code -ne 0) { Write-Log $r.Text; Stop-WithMessage 'Nincs kapcsolat, vagy a tárhely nem elérhető.' }
-    $release = [IO.File]::ReadAllText((Join-Path $Work 'release.new'), $Utf8) | ConvertFrom-Json
+    $text = [IO.File]::ReadAllText((Join-Path $Work 'release.new'), $Utf8); $release = $text | ConvertFrom-Json
     [IO.File]::Delete((Join-Path $Work 'release.new'))
     if ($release.format -ne 1) { Stop-WithMessage 'Ismeretlen kiadásformátum.' }
     $script:AssetBase = if ($release.assets) { $release.assets } else { $Base }
@@ -482,15 +599,20 @@ function Update-Pack {
     $wanted = Read-Wanted $release
     $need = Get-Needed $wanted $state
     $gone = Get-Obsolete $wanted $state
-    $options = Get-OptionsPlan $release
     $forge = Test-NeoForge $release
-    $profileOk = Test-Profile $release
-    if ($state.version -eq $release.version -and -not $need.Count -and -not $gone.Count -and -not $options.lines -and $forge -and $profileOk) {
+    if ($Server) { $options = @{ lines = $null; changed = 0; packs = $false; conflicts = @() }; $servers = $null; $profileOk = $true }
+    else {
+        $options = Get-OptionsPlan $release
+        $servers = Get-ServersPlan $release $state
+        $profileOk = Test-Profile $release
+    }
+    if ($state.version -eq $release.version -and -not $need.Count -and -not $gone.Count -and -not $options.lines -and -not $servers -and $forge -and $profileOk) {
+        if ($Server -and -not [IO.File]::Exists($Installed)) { Write-Safe $Installed $text }
         Say "Minden naprakész ($($release.version))." Green; return
     }
     if (-not $first) { Say "Telepítve: $($state.version).   Elérhető: $($release.version)."; Say '' ; Show-Changes $wanted $state $need $gone }
     Assert-GameClosed
-    if (-not $forge -or -not $profileOk) { Wait-LauncherClosed }
+    if (-not $Server -and (-not $forge -or -not $profileOk)) { Wait-LauncherClosed }
 
     $v = (Invoke-Process 'curl.exe' '--version' $Work).Text
     $script:CurlParallel = $v -match '^curl (\d+)\.(\d+)' -and ([int]$Matches[1] -gt 7 -or [int]$Matches[2] -ge 66)
@@ -514,7 +636,7 @@ function Update-Pack {
         $java = Find-Java $release; Write-Log "java: $java"
         Say "NeoForge $($release.neoforge) telepítése (1-2 perc)"
         Receive-Files @(@{ sha = $release.installer.sha1; size = [long]$release.installer.size; urls = @($release.installer.url); label = 'NeoForge' }) '      NeoForge'
-        Install-NeoForge $release $java
+        if ($Server) { Install-NeoForgeServer $release $java } else { Install-NeoForge $release $java }
     }
     if ($items.Count) {
         Say ("Letöltés: {0} fájl, {1:0} MB" -f $items.Count, [Math]::Ceiling($bytes / 1MB))
@@ -524,38 +646,54 @@ function Update-Pack {
     Say 'Fájlok a helyükre'
     Assert-GameClosed
     $script:Applying = $true
+    if ([IO.File]::Exists($Installed)) { [IO.File]::Delete($Installed) }
     Remove-Obsolete $gone
     Install-Files $wanted $need
     if ($options.lines) { Write-Safe $options.path (($options.lines -join "`r`n") + "`r`n") }
-    Write-Safe $OptionsBase (($release.options -join "`r`n") + "`r`n")
+    if (-not $Server) { Write-Safe $OptionsBase (($release.options -join "`r`n") + "`r`n") }
+    if ($servers) {
+        $path = Join-Path $Game 'servers.dat'
+        [IO.File]::WriteAllBytes("$path.wfnew", $servers)
+        Move-Over "$path.wfnew" $path
+    }
     if (-not $profileOk) { Set-Profile $release }
     Save-State $release $wanted
+    if ($Server) { Write-Safe $Installed $text }
     $script:Applying = $false
     if ([IO.Directory]::Exists($Stage)) { [IO.Directory]::Delete($Stage, $true) }
 
+    if ($servers) { Say "A szerver a többjátékos listában: $($release.server.name)" }
     if ($options.packs) { Say 'A resourcepackek listája frissült.' }
     if ($options.changed -gt 0) { Say "Átvett billentyűk: $($options.changed)" }
     foreach ($c in $options.conflicts) { Say "Ütköző billentyű ($($c[2] -replace '^key\.(keyboard|mouse)\.', '')): $(Get-KeyLabel $release $c[0])  és  $(Get-KeyLabel $release $c[1])" Yellow }
     Say ''
     Say "Kész ($($release.version))." Green
-    if ($first) { Say "A launcherben válaszd a `"$($release.name)`" profilt, aztán Play." }
+    if ($first -and -not $Server) { Say "A launcherben válaszd a `"$($release.name)`" profilt, aztán Play." }
 }
 
 [void][IO.Directory]::CreateDirectory($Work)
 if ([IO.File]::Exists($LogFile) -and (New-Object IO.FileInfo $LogFile).Length -gt 1MB) { [IO.File]::Delete($LogFile) }
 $lock = $null
 try { $lock = New-Object IO.FileStream((Join-Path $Work 'lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
-catch { Write-Host 'Már fut egy frissítés egy másik ablakban.' -ForegroundColor Yellow; exit 1 }
+catch { Write-Host $(if ($Server) { 'A szerver már fut egy másik ablakban.' } else { 'Már fut egy frissítés egy másik ablakban.' }) -ForegroundColor Yellow; exit 1 }
 try {
-    Update-Pack
+    try { Update-Pack }
+    catch {
+        if (-not $Server -or $script:Applying -or $script:Running -or -not [IO.File]::Exists($Installed)) { throw }
+        Write-Log ($_ | Out-String)
+        Say "A frissítés most nem sikerült: $($_.Exception.Message)" Yellow
+        Say "A telepített változat indul ($script:OldVersion)." Yellow
+    }
+    if ($Server) { if ($env:WAYFARER_NO_LAUNCH) { exit 0 }; exit (Start-WayfarerServer) }
     Start-Launcher
     if ($Interactive) { Start-Sleep -Seconds 5 }
     exit 0
 } catch {
     Write-Log ($_ | Out-String); Write-Log $_.ScriptStackTrace
     Write-Host ''
-    Write-Host "Nem sikerült: $($_.Exception.Message)" -ForegroundColor Yellow
+    Write-Host "$(if (-not $Server) { 'Nem sikerült: ' })$($_.Exception.Message)" -ForegroundColor Yellow
     if ($script:Applying) { Write-Host 'A frissítés félbemaradt. Indítsd el újra ezt a fájlt, onnan folytatja.' -ForegroundColor Yellow }
+    elseif ($Server) { Write-Host 'Ha megvan, indítsd el újra ezt a fájlt.' }
     elseif ($script:OldVersion) { Write-Host "A játékban nem változott semmi ($script:OldVersion). Indítsd el újra ezt a fájlt később." }
     else { Write-Host 'Indítsd el újra ezt a fájlt, onnan folytatja.' }
     Write-Host "Részletek: $LogFile" -ForegroundColor DarkGray

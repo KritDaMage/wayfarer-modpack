@@ -13,6 +13,18 @@ Játék előtt mindig ezt a fájlt indítsd el: letölti a frissítést, ha van.
 
 A modpack 8 GB memóriát használ. A telepítés körülbelül 1,3 GB letöltés.
 
+## Szerver
+
+Csak annak kell, akinek a gépén a közös szerver fut. A szerver 8 GB memóriát használ, és ha ugyanazon a gépen játszol is, a játék még 8 GB-ot.
+
+1. Csinálj egy üres mappát, például `D:\Wayfarer`, és töltsd le bele a [WayfarerServer.bat](https://raw.githubusercontent.com/KritDaMage/wayfarer-modpack/main/WayfarerServer.bat) fájlt.
+2. Indítsd el. Telepíti a szervert a mellette lévő `Wayfarer Server` mappába, aztán kiírja, mit kell még kézzel bemásolni és hová.
+3. Másold be ezeket, és indítsd el újra. Innentől mindig ezzel a fájllal indítsd a szervert.
+
+Minden indításkor letölti a frissítést, ha van. Leállításhoz írd be az ablakba, hogy `stop`, és várd meg, amíg leáll. Utána 20 másodperccel frissít és újraindul, hacsak be nem zárod az ablakot. Ne az ablak bezárásával állítsd le, mert akkor elveszhet a legutóbbi mentés óta történt játék.
+
+A világhoz, a `server.properties`, `ops.json` és `whitelist.json` fájlokhoz és a Voice Chat szerverbeállításaihoz a frissítés nem nyúl. Biztonsági mentést nem készít a világról.
+
 ## Credits
 
 All mods, resource packs and shaders belong to their authors and are downloaded from CurseForge and Modrinth.
