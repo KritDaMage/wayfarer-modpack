@@ -23,7 +23,7 @@ Csak annak kell, akinek a gépén a közös szerver fut. A szerver 8 GB memóri�
 
 Minden indításkor letölti a frissítést, ha van. Leállításhoz írd be az ablakba, hogy `stop`, és várd meg, amíg leáll. Utána 20 másodperccel frissít és újraindul, hacsak be nem zárod az ablakot. Ne az ablak bezárásával állítsd le, mert akkor elveszhet a legutóbbi mentés óta történt játék.
 
-A világhoz, a `server.properties`, `ops.json` és `whitelist.json` fájlokhoz és a Voice Chat szerverbeállításaihoz a frissítés nem nyúl. Biztonsági mentést nem készít a világról.
+A világhoz és a `server.properties`, `ops.json` és `whitelist.json` fájlokhoz a frissítés nem nyúl. Biztonsági mentést nem készít a világról.
 
 ## Credits
 
